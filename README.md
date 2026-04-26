@@ -1,7 +1,7 @@
 # VoiceVault
 
 VoiceVault is an archival audio app where users upload recordings, get speech-to-text transcripts, and search their archive with RAG-ready chunks.
-[![Demo](https://img.youtube.com/vi/VIDEO_ID/0.jpg)](https://www.youtube.com/watch?v=LcNZLLobkzE)
+[![Demo](https://img.youtube.com/vi/LcNZLLobkzE/0.jpg)](https://www.youtube.com/watch?v=LcNZLLobkzE)
 
 ## What The App Does
 
