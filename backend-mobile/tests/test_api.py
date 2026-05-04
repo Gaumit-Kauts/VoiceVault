@@ -262,6 +262,7 @@ class MobileApiTests(unittest.TestCase):
         })
         self.assertEqual(explain_response.status_code, 200)
         self.assertIn("matched", explain_response.get_json()["explanation"].lower())
+        self.assertIn("backend", explain_response.get_json()["explanation"].lower())
 
     def test_index_requires_transcript(self):
         vault_response = self.client.post("/api/mobile/vaults", json={
@@ -344,6 +345,93 @@ class MobileApiTests(unittest.TestCase):
         media_response = client.get("/api/mobile/media?vault_id=vault-1")
         self.assertEqual(media_response.status_code, 200)
         self.assertEqual(media_response.get_json()["items"][0]["filename"], "seed.m4a")
+
+    def test_index_persists_embedded_chunks(self):
+        vault_response = self.client.post("/api/mobile/vaults", json={
+            "device_name": "Pixel 9",
+            "platform": "android",
+        })
+        vault_id = vault_response.get_json()["vault_id"]
+
+        upload_response = self.client.post(
+            "/api/mobile/media/upload",
+            data={
+                "vault_id": vault_id,
+                "media_type": "audio",
+                "source": "files",
+                "file": (io.BytesIO(b"audio bytes"), "rag.wav"),
+            },
+            content_type="multipart/form-data",
+        )
+        media_id = upload_response.get_json()["media_id"]
+
+        self.client.post(
+            f"/api/mobile/media/{media_id}/transcribe",
+            json={
+                "transcript_text": (
+                    "Vector search should find this chunk using mobile rag indexing."
+                )
+            },
+        )
+        self.client.post(
+            f"/api/mobile/media/{media_id}/index",
+            json={
+                "use_selective_content_reduction": True,
+                "use_quantization": True,
+                "use_pca": True,
+            },
+        )
+
+        detail = self.client.get(f"/api/mobile/media/{media_id}")
+        data = detail.get_json()
+        self.assertIn("embedded_chunks", data)
+        self.assertGreater(len(data["embedded_chunks"]), 0)
+        self.assertLessEqual(len(data["embedded_chunks"][0]["embedding"]), 64)
+
+    def test_search_uses_embedded_chunk_pipeline(self):
+        vault_response = self.client.post("/api/mobile/vaults", json={
+            "device_name": "Pixel 9",
+            "platform": "android",
+        })
+        vault_id = vault_response.get_json()["vault_id"]
+
+        upload_response = self.client.post(
+            "/api/mobile/media/upload",
+            data={
+                "vault_id": vault_id,
+                "media_type": "audio",
+                "source": "files",
+                "file": (io.BytesIO(b"audio bytes"), "semantic.wav"),
+            },
+            content_type="multipart/form-data",
+        )
+        media_id = upload_response.get_json()["media_id"]
+
+        self.client.post(
+            f"/api/mobile/media/{media_id}/transcribe",
+            json={
+                "transcript_text": (
+                    "The mobile rag structure stores vector embeddings for search results."
+                )
+            },
+        )
+        self.client.post(
+            f"/api/mobile/media/{media_id}/index",
+            json={
+                "use_selective_content_reduction": True,
+                "use_quantization": False,
+                "use_pca": False,
+            },
+        )
+
+        response = self.client.post("/api/mobile/search", json={
+            "vault_id": vault_id,
+            "query": "vector embeddings search",
+        })
+        self.assertEqual(response.status_code, 200)
+        results = response.get_json()["results"]
+        self.assertGreater(len(results), 0)
+        self.assertEqual(results[0]["filename"], "semantic.wav")
 
 
 if __name__ == "__main__":

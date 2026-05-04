@@ -1,11 +1,13 @@
 import os
-import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request
+from rag_types import EmbeddedChunk
 from werkzeug.utils import secure_filename
+from rag_pipeline import MobileRagPipeline
+from transcript_pipeline import tokenize
 
 
 mobile_api = Blueprint("mobile_api", __name__, url_prefix="/api/mobile")
@@ -21,6 +23,7 @@ ALLOWED_MEDIA_EXTENSIONS = {
     "ogg",
     "flac",
 }
+RAG_PIPELINE = MobileRagPipeline()
 
 
 def _utc_now() -> str:
@@ -52,50 +55,6 @@ def _upload_dir() -> Path:
     upload_dir = Path(current_app.config["UPLOAD_DIR"])
     upload_dir.mkdir(parents=True, exist_ok=True)
     return upload_dir
-
-
-def _tokens(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", text.lower()))
-
-
-def _score_text(query: str, chunk_text: str) -> float:
-    query_tokens = _tokens(query)
-    chunk_tokens = _tokens(chunk_text)
-    if not query_tokens or not chunk_tokens:
-        return 0.0
-
-    overlap = len(query_tokens & chunk_tokens)
-    if overlap == 0:
-        return 0.0
-
-    return overlap / len(query_tokens)
-
-
-def _chunk_transcript(transcript_text: str, words_per_chunk: int = 40) -> list[dict]:
-    words = transcript_text.split()
-    chunks = []
-    for index in range(0, len(words), words_per_chunk):
-        text = " ".join(words[index:index + words_per_chunk]).strip()
-        if not text:
-            continue
-        chunks.append({
-            "chunk_id": str(uuid.uuid4()),
-            "text": text,
-            "start_time_seconds": float(index),
-            "end_time_seconds": float(index + len(text.split())),
-        })
-    return chunks
-
-
-def _is_low_value_chunk(text: str) -> bool:
-    lowered = text.lower().strip()
-    if len(lowered.split()) < 4:
-        return True
-    if len(set(_tokens(lowered))) < 3:
-        return True
-    if lowered in {"um", "uh", "okay okay okay", "test test test"}:
-        return True
-    return False
 
 
 @mobile_api.get("/health")
@@ -318,11 +277,32 @@ def index_media(media_id: str):
     use_quantization = bool(payload.get("use_quantization", False))
     use_pca = bool(payload.get("use_pca", False))
 
-    chunks = _chunk_transcript(transcript_text)
-    if use_selective_content_reduction:
-        chunks = [chunk for chunk in chunks if not _is_low_value_chunk(chunk["text"])]
+    chunks, embedded_chunks = RAG_PIPELINE.index_transcript(
+        transcript_text=transcript_text,
+        use_selective_content_reduction=use_selective_content_reduction,
+        use_quantization=use_quantization,
+        use_pca=use_pca,
+    )
 
-    item["chunks"] = chunks
+    item["chunks"] = [
+        {
+            "chunk_id": chunk.chunk_id,
+            "text": chunk.text,
+            "start_time_seconds": chunk.start_time_seconds,
+            "end_time_seconds": chunk.end_time_seconds,
+        }
+        for chunk in chunks
+    ]
+    item["embedded_chunks"] = [
+        {
+            "chunk_id": chunk.chunk_id,
+            "text": chunk.text,
+            "start_time_seconds": chunk.start_time_seconds,
+            "end_time_seconds": chunk.end_time_seconds,
+            "embedding": chunk.embedding,
+        }
+        for chunk in embedded_chunks
+    ]
     item["index_status"] = "completed"
     item["index_config"] = {
         "use_selective_content_reduction": use_selective_content_reduction,
@@ -334,7 +314,7 @@ def index_media(media_id: str):
     return jsonify({
         "media_id": media_id,
         "index_status": "completed",
-        "chunk_count": len(chunks),
+        "chunk_count": len(item["chunks"]),
     })
 
 
@@ -367,17 +347,25 @@ def search_media():
     for item in _store()["media"].values():
         if item["vault_id"] != vault_id:
             continue
-        for chunk in item.get("chunks", []):
-            score = _score_text(query, chunk["text"])
-            if score <= 0:
-                continue
+        embedded_chunks: list[EmbeddedChunk] = []
+        for chunk in item.get("embedded_chunks", []):
+            embedded_chunks.append(
+                EmbeddedChunk(
+                    chunk_id=chunk["chunk_id"],
+                    text=chunk["text"],
+                    start_time_seconds=chunk["start_time_seconds"],
+                    end_time_seconds=chunk["end_time_seconds"],
+                    embedding=chunk["embedding"],
+                )
+            )
+        for match in RAG_PIPELINE.search(query, embedded_chunks):
             results.append({
                 "media_id": item["media_id"],
                 "filename": item["filename"],
-                "score": round(score, 4),
-                "snippet": chunk["text"],
-                "start_time_seconds": chunk["start_time_seconds"],
-                "chunk_id": chunk["chunk_id"],
+                "score": match["score"],
+                "snippet": match["text"],
+                "start_time_seconds": match["start_time_seconds"],
+                "chunk_id": match["chunk_id"],
             })
 
     results.sort(key=lambda item: item["score"], reverse=True)
@@ -398,10 +386,13 @@ def explain_search_result():
     for item in _store()["media"].values():
         for chunk in item.get("chunks", []):
             if chunk["chunk_id"] == chunk_id:
+                query_tokens = tokenize(query)
+                chunk_tokens = tokenize(chunk["text"])
+                overlap = sorted(query_tokens & chunk_tokens)
                 return jsonify({
                     "explanation": (
                         "This result matched because the transcript chunk shares "
-                        "keywords with the search query."
+                        f"these query words: {', '.join(overlap) or 'none'}."
                     )
                 })
 

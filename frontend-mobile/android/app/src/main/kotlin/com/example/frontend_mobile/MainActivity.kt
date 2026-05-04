@@ -1,10 +1,11 @@
 package com.example.frontend_mobile
 
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -12,16 +13,8 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pendingPickerResult: MethodChannel.Result? = null
-
-    private val videoPicker =
-        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            handlePickedUri(uri, mediaType = "video", source = "gallery")
-        }
-
-    private val audioPicker =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            handlePickedUri(uri, mediaType = "audio", source = "files")
-        }
+    private var pendingMediaType: String? = null
+    private var pendingSource: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -44,8 +37,8 @@ class MainActivity : FlutterActivity() {
     private fun handlePermissionCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "requestPermission" -> {
-                // System pickers are user-approved access points, so no broad
-                // storage permission is required for this flow.
+                // The app uses system pickers, so user-approved selection
+                // happens without broad storage permission requests here.
                 result.success("granted")
             }
             else -> result.notImplemented()
@@ -61,23 +54,44 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             "pickVideo" -> {
                 pendingPickerResult = result
-                videoPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                )
+                pendingMediaType = "video"
+                pendingSource = "gallery"
+
+                val intent = Intent(Intent.ACTION_PICK, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                startActivityForResult(intent, REQUEST_PICK_VIDEO)
             }
             "pickAudio" -> {
                 pendingPickerResult = result
-                audioPicker.launch(arrayOf("audio/*"))
+                pendingMediaType = "audio"
+                pendingSource = "files"
+
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                }
+                startActivityForResult(intent, REQUEST_PICK_AUDIO)
             }
             else -> result.notImplemented()
         }
     }
 
-    private fun handlePickedUri(uri: Uri?, mediaType: String, source: String) {
-        val result = pendingPickerResult ?: return
-        pendingPickerResult = null
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
 
-        if (uri == null) {
+        if (requestCode != REQUEST_PICK_VIDEO && requestCode != REQUEST_PICK_AUDIO) {
+            return
+        }
+
+        val result = pendingPickerResult ?: return
+        val mediaType = pendingMediaType ?: return
+        val source = pendingSource ?: return
+
+        pendingPickerResult = null
+        pendingMediaType = null
+        pendingSource = null
+
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
             result.success(null)
             return
         }
@@ -121,5 +135,10 @@ class MainActivity : FlutterActivity() {
         } finally {
             cursor?.close()
         }
+    }
+
+    companion object {
+        private const val REQUEST_PICK_VIDEO = 1001
+        private const val REQUEST_PICK_AUDIO = 1002
     }
 }

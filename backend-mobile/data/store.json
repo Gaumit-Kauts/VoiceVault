@@ -1,4 +1,12 @@
 {
   "media": {},
-  "vaults": {}
+  "vaults": {
+    "789b3d26-7aae-49e8-bc50-2732d5cb0d1f": {
+      "created_at": "2026-05-04T04:17:51.785296+00:00",
+      "device_name": "My Phone",
+      "media_count": 0,
+      "platform": "ios",
+      "vault_id": "789b3d26-7aae-49e8-bc50-2732d5cb0d1f"
+    }
+  }
 }
